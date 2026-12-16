@@ -1,0 +1,155 @@
+# 使用 ./bin/xvs --config xvs.example.yaml --check 校验本文件。
+# 启动前按实际环境替换网卡、VIP、后端地址和白名单。
+
+# 所有入口共用连接表。以下是默认值，容量和 pin_path 变更需要重启。
+conntrack:
+  tcp_capacity: 524288
+  udp_capacity: 262144
+  tcp_syn_timeout_seconds: 60
+  tcp_timeout_seconds: 8000
+  udp_timeout_seconds: 60
+  close_timeout_seconds: 10
+  gc_interval_seconds: 5
+  # 可选。指定 bpffs 上的独立目录，让进程重启后复用连接表。
+  # pin_path: /sys/fs/bpf/xvs
+
+# 新连接按 Linux 到后端的路由选择源 IP。
+interfaces:
+  - iface: eth0
+    # 本入口的 maglev 和 source_ip 监听共用这两个参数。可省略整个 maglev 块。
+    maglev:
+      table_size: 16381
+      hash_seed: JLfvgnHc2kaSUFaI
+
+    # 每条监听独立配置算法、健康检查和后端。至少一个后端须与 VIP 同地址族。
+    # ip 精确匹配报文目的地址。使用 Keepalived 时，备机无 VIP 也能启动和重载。
+    # 探测使用监听的 protocol 和各后端 addr 中的端口。写 health: {} 启用默认检查，省略 health 关闭探测。
+    listeners:
+      - name: web
+        description: IPv4 HTTP
+        ip: 198.51.100.100
+        port: 80
+        protocol: tcp
+        algorithm: weighted_round_robin
+        # 只有两台后端的 8080 端口都能解析 PROXY v2 时才启用。
+        proxy_protocol: v2
+        health:
+          # 只建立 TCP 连接，不发送 PROXY 报头。
+          interval_ms: 5000
+          timeout_ms: 1500
+          fall: 3
+          rise: 2
+        # 两台后端都健康时，每三轮分别选中两次和一次。
+        backends:
+          - addr: "192.0.2.10:8080"
+            weight: 200
+          - addr: "192.0.2.11:8080"
+            weight: 100
+
+      - name: web-v6
+        description: IPv6 HTTPS，按连接哈希分配
+        ip: "2001:db8:1::100"
+        port: 443
+        protocol: tcp
+        algorithm: maglev
+        health:
+          # 探测各后端的 TCP 8443 端口。
+          interval_ms: 3000
+          timeout_ms: 1000
+          fall: 2
+          rise: 2
+        backends:
+          - addr: "[2001:db8:2::10]:8443"
+            weight: 100
+          - addr: "[2001:db8:2::11]:8443"
+            weight: 100
+
+      - name: dns-udp
+        description: IPv4 DNS，同一客户端 IP 优先落在同一台后端
+        ip: 198.51.100.100
+        port: 53
+        protocol: udp
+        algorithm: source_ip
+        health:
+          # 向后端的 UDP 53 端口发送根域 NS 查询，收到非空回复即成功。
+          # payload 可用普通字符串或 !!binary 加 Base64，省略时发送 ping。
+          payload: !!binary EjQBAAABAAAAAAAAAAACAAE=
+        backends:
+          # 省略 weight 时默认为 100。
+          - addr: "192.0.2.53:53"
+          - addr: "192.0.2.54:53"
+
+      - name: dns-tcp
+        description: IPv4 DNS，按新建 TCP 连接轮询
+        # 同一个 VIP 和端口可同时配置 TCP 和 UDP。两条监听独立探测。
+        ip: 198.51.100.100
+        port: 53
+        protocol: tcp
+        algorithm: round_robin
+        health: {}
+        backends:
+          - addr: "192.0.2.53:53"
+          - addr: "192.0.2.54:53"
+
+      - name: tls
+        description: IPv4 HTTPS，等概率随机选择后端
+        ip: 198.51.100.100
+        port: 443
+        protocol: tcp
+        # 省略 algorithm 时默认 random。省略 health 时关闭主动探测。
+        algorithm: random
+        backends:
+          - addr: "192.0.2.10:8443"
+          - addr: "192.0.2.11:8443"
+
+      - name: mqtt
+        description: 长连接服务，限定客户端来源
+        ip: 198.51.100.100
+        port: 1883
+        protocol: tcp
+        # whitelist 仅限本条监听。省略时允许所有来源，显式写 [] 拒绝全部。
+        whitelist:
+          - "198.51.100.20"
+          - "203.0.113.0/24"
+        algorithm: least_connections
+        health: {}
+        backends:
+          - addr: "192.0.2.20:1883"
+          - addr: "192.0.2.21:1883"
+
+      - name: websocket
+        description: 按活跃连接数与权重之比调度
+        ip: 198.51.100.100
+        port: 8443
+        protocol: tcp
+        algorithm: weighted_least_connections
+        health: {}
+        backends:
+          - addr: "192.0.2.20:8443"
+            weight: 200
+          - addr: "192.0.2.21:8443"
+            weight: 100
+
+      - name: udp-service
+        description: 随机抽取两个后端，选择活跃 UDP 映射较少的一个
+        ip: 198.51.100.100
+        port: 9000
+        protocol: udp
+        algorithm: power_of_two_choices
+        backends:
+          - addr: "192.0.2.20:9000"
+          - addr: "192.0.2.21:9000"
+          - addr: "192.0.2.22:9000"
+
+      - name: rpc
+        description: 将即将建立的连接也计入权重比较
+        ip: "2001:db8:1::100"
+        port: 50051
+        protocol: tcp
+        algorithm: shortest_expected_delay
+        health: {}
+        backends:
+          - addr: "[2001:db8:2::20]:50051"
+            weight: 300
+          - addr: "[2001:db8:2::21]:50051"
+            weight: 100

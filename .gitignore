@@ -1,0 +1,10 @@
+# Build artifacts
+/bin/
+
+# Local runtime configuration
+/xvs.yaml
+
+# Editor and virtual environment directories
+.idea/
+.vscode/
+.venv/

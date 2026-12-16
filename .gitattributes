@@ -1,0 +1,5 @@
+# Keep source files and build scripts on LF.
+* text=auto eol=lf
+
+# bpf2go embeds the compiled programs as ELF object files.
+*.o binary
